@@ -1,0 +1,81 @@
+services:
+  mongodb:
+    image: mongo:8.0
+    container_name: mongodb
+    restart: unless-stopped
+    volumes:
+      - mongo-data:/data/db
+    ports:
+      - "127.0.0.1:27018:27017"
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  acquisition-service:
+    build:
+      context: ./acquisition-service
+      dockerfile: Dockerfile
+    container_name: acquisition-service
+    restart: unless-stopped
+    # El TOKEN y la configuración de KUNNA se leen del .env del propio servicio (no se sube a GitHub)
+    env_file:
+      - ./acquisition-service/.env
+    environment:
+      - PORT=${PORT_ACQ}
+      - MONGO_URI=${MONGO_URI}
+      - NODE_TLS_REJECT_UNAUTHORIZED=0
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    ports:
+      - "${PORT_ACQ}:${PORT_ACQ}"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:${PORT_ACQ}/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  prediction-service:
+    build:
+      context: ./prediction-service
+      dockerfile: Dockerfile
+    container_name: prediction-service
+    restart: unless-stopped
+    environment:
+      - PORT=${PORT_PRE}
+      - MONGO_URI=${MONGO_URI}
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    ports:
+      - "${PORT_PRE}:${PORT_PRE}"
+    healthcheck:
+      # /ready: el modelo ONNX está cargado y puede predecir
+      test: ["CMD", "node", "-e", "fetch('http://localhost:${PORT_PRE}/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  orchestrator-service:
+    build:
+      context: ./orchestrator-service
+      dockerfile: Dockerfile
+    container_name: orchestrator-service
+    restart: unless-stopped
+    environment:
+      - PORT=${PORT_ORQ}
+      - ACQUISITION_URL=${ACQUISITION_URL}
+      - PREDICTION_URL=${PREDICTION_URL}
+    depends_on:
+      acquisition-service:
+        condition: service_healthy
+      prediction-service:
+        condition: service_healthy
+    ports:
+      - "${PORT_ORQ}:${PORT_ORQ}"
+
+volumes:
+  mongo-data:

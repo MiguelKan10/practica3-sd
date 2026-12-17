@@ -40,3 +40,21 @@ docker build -t acquisition-service:1.0 .
 docker run --name acquisition-service -p 3001:3001 --env-file .env.docker acquisition-service:1.0
 ```
 (`.env.docker` = `.env` con `MONGO_URI=mongodb://host.docker.internal:27017/prediction`)
+
+## orchestrator-service (puerto 8080)
+
+- `GET  /health`
+- `POST /executions` (body `{}`) → llama a `POST /samples` (acquisition) y a `POST /predictions` (prediction) y devuelve `{dataId, predictionId, prediction, timestamp}`. Errores: 502 si falla un servicio, 504 si tardan demasiado.
+
+## Todo junto con Docker Compose
+
+Requisito: `acquisition-service/.env` con el TOKEN de KUNNA.
+
+```
+docker compose up --build -d
+docker compose ps
+docker compose logs orchestrator-service
+docker compose down
+```
+
+MongoDB del Compose queda accesible desde Compass en `mongodb://localhost:27018`.
