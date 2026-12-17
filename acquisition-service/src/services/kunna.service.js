@@ -6,18 +6,12 @@ const TOKEN = process.env.TOKEN;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 // Calcula el rango de fechas que pediremos a KUNNA.
-// Si son las 23:00 o más, predecimos mañana; si no, predecimos hoy.
-// Pedimos los 3 días anteriores a la fecha objetivo: [start, end).
+// El modelo se entrenó con las lecturas del contador (una cada ~15 minutos),
+// así que pedimos las lecturas de los últimos 2 días hasta ahora y usaremos las 3 más recientes.
 function getTimeRange(now = new Date()) {
-    const today = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()));
-    const predictionDate = now.getHours() >= 23
-        ? new Date(today.getTime() + DAY_MS)
-        : today;
-
-    const end = predictionDate;                          // final exclusivo
-    const start = new Date(end.getTime() - 3 * DAY_MS);  // 3 días antes
-
-    return { start, end, predictionDate };
+    const end = now;
+    const start = new Date(end.getTime() - 2 * DAY_MS);
+    return { start, end, predictionDate: end };
 }
 
 // TODO 1: llamar a la API de KUNNA con fetch
@@ -52,8 +46,8 @@ async function fetchKunna(timeStart, timeEnd) {
     return response.json();
 }
 
-// TODO 2: quedarnos con fecha y consumo de cada día,
-// ordenados del más reciente al más antiguo.
+// TODO 2: quedarnos con la fecha y el consumo de cada lectura,
+// ordenadas de la más reciente a la más antigua (igual que en los datos de entrenamiento).
 function processMeasurements(data) {
     const records = data?.data?.records;
 
@@ -63,27 +57,15 @@ function processMeasurements(data) {
         throw error;
     }
 
-    // Agrupar por día (si KUNNA ya da un registro por día, queda igual;
-    // si da varios registros en un mismo día, se suman)
-    const porDia = new Map();
-    for (const r of records) {
-        const value = Number(r.value);
-        if (!r.timestamp || !Number.isFinite(value)) continue;
-        const day = new Date(r.timestamp).toISOString().slice(0, 10);
-        const actual = porDia.get(day) || { timestamp: r.timestamp, consumption: 0 };
-        actual.consumption += value;
-        porDia.set(day, actual);
-    }
+    const measurements = records
+        .map(r => ({ timestamp: new Date(r.timestamp), consumption: Number(r.value) }))
+        .filter(m => !isNaN(m.timestamp) && Number.isFinite(m.consumption))
+        .sort((a, b) => b.timestamp - a.timestamp)
+        .slice(0, 3);
 
-    // Ordenar del más reciente al más antiguo
-    const measurements = [...porDia.values()]
-        .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp))
-        .slice(0, 3)
-        .map(m => ({ timestamp: new Date(m.timestamp), consumption: m.consumption }));
-
-    // Validar que tenemos los tres días necesarios
+    // Validar que tenemos las tres lecturas necesarias
     if (measurements.length < 3) {
-        const error = new Error(`KUNNA devolvió ${measurements.length} días; se necesitan 3`);
+        const error = new Error(`KUNNA devolvió ${measurements.length} lecturas; se necesitan 3`);
         error.code = 'KUNNA_ERROR';
         throw error;
     }
@@ -91,13 +73,33 @@ function processMeasurements(data) {
     return measurements;
 }
 
+// La predicción es para la siguiente lectura: última lectura + intervalo entre lecturas
+function getPredictionDate(measurements) {
+    const intervalo = measurements[0].timestamp - measurements[1].timestamp;
+    return new Date(measurements[0].timestamp.getTime() + intervalo);
+}
+
+// Partes de la fecha en hora de España (como en los datos de entrenamiento)
+function partesFechaEspaña(fecha) {
+    const partes = Object.fromEntries(
+        new Intl.DateTimeFormat('en-GB', {
+            timeZone: 'Europe/Madrid', hourCycle: 'h23',
+            year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', weekday: 'short'
+        }).formatToParts(fecha).map(p => [p.type, p.value])
+    );
+    const dias = { Mon: 0, Tue: 1, Wed: 2, Thu: 3, Fri: 4, Sat: 5, Sun: 6 }; // lunes = 0 (como Python)
+    return {
+        hora: Number(partes.hour),
+        diaSemana: dias[partes.weekday],
+        mes: Number(partes.month),       // 1 - 12
+        diaMes: Number(partes.day)       // 1 - 31
+    };
+}
+
 // TODO 3: construir el vector de 7 features en el orden del contrato.
 // Ojo: en JavaScript domingo = 0 y enero = 0; en Python (entrenamiento) lunes = 0 y enero = 1.
 function buildFeatures(measurements, predictionDate) {
-    const hora = predictionDate.getUTCHours();
-    const diaSemana = (predictionDate.getUTCDay() + 6) % 7; // lunes = 0 ... domingo = 6
-    const mes = predictionDate.getUTCMonth() + 1;           // 1 - 12
-    const diaMes = predictionDate.getUTCDate();             // 1 - 31
+    const { hora, diaSemana, mes, diaMes } = partesFechaEspaña(predictionDate);
 
     return [
         measurements[0].consumption, // consumo_t
@@ -120,7 +122,8 @@ async function acquireSample() {
     // TODO 2: Procesar los datos recibidos.
     const measurements = processMeasurements(data);
 
-    // TODO 3: Construir el vector de siete features.
+    // TODO 3: Construir el vector de siete features (para la siguiente lectura).
+    timeRange.predictionDate = getPredictionDate(measurements);
     const features = buildFeatures(measurements, timeRange.predictionDate);
     console.log('Features generadas:', features);
 
