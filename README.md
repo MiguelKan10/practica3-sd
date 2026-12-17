@@ -58,3 +58,10 @@ docker compose down
 ```
 
 MongoDB del Compose queda accesible desde Compass en `mongodb://localhost:27018`.
+
+## frontend (puerto 80)
+
+Página estática (HTML + Bootstrap 5 + JavaScript) servida con Apache (`httpd:2.4`). El botón hace `POST http://localhost:8080/executions` al orquestador (CORS habilitado en el orquestador).
+
+Abrir: http://localhost
+Actualizar solo el frontend: `docker compose up -d --build frontend`
